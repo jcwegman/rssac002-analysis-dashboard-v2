@@ -355,26 +355,42 @@ def build_size_matrix(store: Store, source_id: int, server: str, first: dt.date,
     Each histogram is a row per day (None for a day without a report) and a column per size
     step, cut off after the largest step that is ever non-zero. The TLS and QUIC histograms
     are given when a report in the period has them, with None for the days it does not.
+
+    For a total of several services, a day without every member is None in "rows", as it is a
+    gap in the series. Its partial sum (see aggregate.py) is given apart, as "partial" in each
+    histogram, and "missing" names the members without a report on each such day.
     """
     days = [(first + dt.timedelta(days=offset)).isoformat() for offset in range((last - first).days + 1)]
     reports = store.load_metric(source_id, server, "traffic-sizes", days[0], days[-1])
+    found = {} if server else store.load_partial(source_id, "traffic-sizes", days[0], days[-1])
+    partial = {day: data for day, (data, _) in found.items()}
+    every = [*reports.values(), *partial.values()]
     histograms = {}
     for name, open_lower in {**SIZE_HISTOGRAMS, **EXTRA_SIZE_HISTOGRAMS}.items():
-        if name in EXTRA_SIZE_HISTOGRAMS and not any(name in report for report in reports.values()):
+        if name in EXTRA_SIZE_HISTOGRAMS and not any(name in report for report in every):
             continue
-        top = max((lower for report in reports.values() for lower, _ in report.get(name, ())), default=0)
+        top = max((lower for report in every for lower, _ in report.get(name, ())), default=0)
         width = top // BUCKET_WIDTH + 1
-        rows = []
-        for day in days:
-            if name not in reports.get(day, ()):
-                rows.append(None)
-                continue
-            row = [0] * width
-            for lower, count in reports[day][name]:
-                row[lower // BUCKET_WIDTH] = count
-            rows.append(row)
-        histograms[name] = {"steps": width, "open_lower": open_lower, "rows": rows}
-    return {"days": days, "step_bytes": BUCKET_WIDTH, "histograms": histograms}
+
+        def rows_of(by_day: dict, name: str = name, width: int = width) -> list:
+            rows = []
+            for day in days:
+                if name not in by_day.get(day, ()):
+                    rows.append(None)
+                    continue
+                row = [0] * width
+                for lower, count in by_day[day][name]:
+                    row[lower // BUCKET_WIDTH] = count
+                rows.append(row)
+            return rows
+
+        histograms[name] = {"steps": width, "open_lower": open_lower, "rows": rows_of(reports)}
+        if found:
+            histograms[name]["partial"] = rows_of(partial)
+    result = {"days": days, "step_bytes": BUCKET_WIDTH, "histograms": histograms}
+    if found:
+        result["missing"] = [found[day][1] if day in found else None for day in days]
+    return result
 
 
 def series_csv(data: dict) -> str:

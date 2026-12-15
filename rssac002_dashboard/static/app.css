@@ -379,6 +379,8 @@ table.data.wrap td, table.data.wrap th { vertical-align: top; }
 .heat-frame svg { position: absolute; inset: 0; pointer-events: none; }
 .heat-cells { position: absolute; image-rendering: pixelated; }
 .heat-legend { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.heat-frame .partial-mark { fill: var(--ink-2); fill-opacity: 0.5; }
+.heat-partial-key { display: inline-block; width: 18px; height: 5px; background: var(--ink-2); opacity: 0.5; }
 .heat-bar { display: inline-block; width: 160px; height: 10px; border-radius: 2px; background: linear-gradient(to right, var(--heat-0), var(--heat-1), var(--heat-2)); }
 
 .prose h2 { font-size: 18px; font-weight: 650; margin: 32px 0 10px; }

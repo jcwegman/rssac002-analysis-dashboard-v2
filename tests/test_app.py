@@ -359,7 +359,11 @@ def test_partial_sums_of_a_total_are_drawn_but_not_published(tmp_path):
         assert series["partial"]["missing"]["rcode-volume"] == [None, ["dd"]]
         compared = client.get("/api/series", params={**params, "parts": "derived"}).json()
         assert compared["partial"]["derived"]["nxdomain_share"] == [None, 0.15]
-        assert client.get("/api/sizes", params=params).json()["histograms"]["udp-request-sizes"]["rows"][1] is None
+        sizes = client.get("/api/sizes", params=params).json()
+        assert sizes["histograms"]["udp-request-sizes"]["rows"] == [[0, 0, 2400, 1200], None]
+        assert sizes["histograms"]["udp-request-sizes"]["partial"] == [None, [0, 0, 1800, 900]]
+        assert sizes["missing"] == [None, ["dd"]]
+        assert "missing" not in client.get("/api/sizes", params={**params, "source": 1}).json()
 
         assert {row["day"] for row in client.get("/api/reports", params={"source": total}).json()["reports"]} == {
             "2026-05-01"

@@ -149,11 +149,16 @@ function distributionCard(title, note, data, side, binBuckets, span, context) {
   return element;
 }
 
+// How a heatmap marks a day with a partial sum, for its legend and the caption of a saved figure.
+const PARTIAL_MARK = "bar above a day: partial sum, without every member";
+
 /** The counts behind one heatmap panel as CSV: a row per day, a column per size step. */
-function matrixCsv(days, rows, stepBytes, openLower) {
+function matrixCsv(days, rows, stepBytes, openLower, without) {
   const steps = rows.find(Boolean)?.length || 0;
   const header = Array.from({ length: steps }, (_, step) => (step * stepBytes >= openLower ? `${step * stepBytes}+` : `${step * stepBytes}-${(step + 1) * stepBytes - 1}`));
-  return [["day", ...header].join(","), ...days.map((day, index) => [day, ...(rows[index] || Array(steps).fill(""))].join(","))].join("\n") + "\n";
+  // `without` names, for a day with a partial sum, the members it is without: a column of its own.
+  const marked = without ? [["partial_sum_without"], (index) => [without[index]]] : [[], () => []];
+  return [["day", ...marked[0], ...header].join(","), ...days.map((day, index) => [day, ...marked[1](index), ...(rows[index] || Array(steps).fill(""))].join(","))].join("\n") + "\n";
 }
 
 // Responses are counted in 16-byte steps up to 4,096 bytes: more rows than a panel has pixels.
@@ -167,9 +172,14 @@ function coarserRows(rows, steps, size) {
   return { rows: rows.map((row) => row && Array.from({ length: groups }, (_, group) => sum(row.slice(group * size, (group + 1) * size)))), steps: groups };
 }
 
-function heatmapCard(sizes, share, go, context) {
+function heatmapCard(sizes, share, go, context, nameOf) {
+  // A total of several services has partial sums for days without every member. They are drawn
+  // as any other day and marked, and the readout names the members that are missing.
+  const notes = sizes.missing?.map((members) => members && `Partial sum: without ${members.map(nameOf).join(", ")}.`);
   const panels = HEATMAPS.filter(([name]) => sizes.histograms[name]).map(([name, label]) => {
-    const { rows: counted, steps: counts, open_lower: openLower } = sizes.histograms[name];
+    const { rows: full, partial: sums, steps: counts, open_lower: openLower } = sizes.histograms[name];
+    const counted = sums ? full.map((row, day) => row || sums[day]) : full;
+    const partial = sums?.some(Boolean) ? full.map((row, day) => !row && Boolean(sums[day])) : null;
     const response = name.endsWith("response-sizes");
     const { rows, steps } = response ? coarserRows(counted, counts, RESPONSE_ROW_STEPS) : { rows: counted, steps: counts };
     const stepBytes = sizes.step_bytes * (response ? RESPONSE_ROW_STEPS : 1);
@@ -180,13 +190,14 @@ function heatmapCard(sizes, share, go, context) {
         })
       : rows;
     // `counted` keeps every 16-byte step, for the CSV download.
-    return { label, counted, shown, steps, stepBytes, openLower };
+    return { label, counted, shown, steps, stepBytes, openLower, partial };
   });
+  const marked = panels.some((panel) => panel.partial);
   let max = 0;
   for (const panel of panels) for (const row of panel.shown) if (row) for (const value of row) if (value > max) max = value;
   const [min, unit] = share ? [1e-6, "share"] : [1, "count"];
   if (share && max) max = 1;
-  const captionOf = (panel) => `${share ? "Share of the day\u2019s messages" : "Messages per day"} in each ${panel.stepBytes}-byte size step, logarithmic colour scale; vertical axis in bytes`;
+  const captionOf = (panel) => `${share ? "Share of the day\u2019s messages" : "Messages per day"} in each ${panel.stepBytes}-byte size step, logarithmic colour scale; vertical axis in bytes${panel.partial ? `; ${PARTIAL_MARK}` : ""}`;
   const toggle = h(
     "div",
     { class: "segmented", role: "group", "aria-label": "Heatmap values" },
@@ -200,7 +211,7 @@ function heatmapCard(sizes, share, go, context) {
       "div",
       { class: "heat-grid" },
       panels.map((panel) => {
-        const plot = heatmap({ days: sizes.days, rows: panel.shown, steps: panel.steps, stepBytes: panel.stepBytes, openLower: panel.openLower, min, max, unit, label: `${panel.label}: messages per day and size step.` });
+        const plot = heatmap({ days: sizes.days, rows: panel.shown, steps: panel.steps, stepBytes: panel.stepBytes, openLower: panel.openLower, min, max, unit, partial: panel.partial, notes, label: `${panel.label}: messages per day and size step.` });
         const name = slug(`${context} ${panel.label} sizes`);
         return h(
           "div",
@@ -210,13 +221,13 @@ function heatmapCard(sizes, share, go, context) {
             { class: "heat-head" },
             h("h4", {}, panel.label),
             h("button", { class: "button quiet", type: "button", onclick: () => saveHeatmap(plot, { title: `${panel.label}, message sizes per day, ${context}`, caption: captionOf(panel), filename: name }) }, "Save figure"),
-            h("button", { class: "button quiet", type: "button", onclick: () => downloadText(`${name}.csv`, matrixCsv(sizes.days, panel.counted, sizes.step_bytes, panel.openLower)) }, "Download counts (CSV)"),
+            h("button", { class: "button quiet", type: "button", onclick: () => downloadText(`${name}.csv`, matrixCsv(sizes.days, panel.counted, sizes.step_bytes, panel.openLower, panel.partial?.map((is, day) => (is ? sizes.missing[day].join(" ") : "")))) }, "Download counts (CSV)"),
           ),
           plot,
         );
       }),
     ),
-    max ? heatLegend(min, max, unit) : null,
+    max ? heatLegend(min, max, unit, marked ? PARTIAL_MARK : "") : null,
     h("p", { class: "caption" }, "Vertical axis: message size in bytes, cut off above the largest size observed"),
   );
   element.querySelector(".card-head").append(toggle);
@@ -328,7 +339,7 @@ export const overview = {
       h(
         "div",
         { class: "grid" },
-        heatmapCard(data.sizes, query.get("heat") === "share", go, base.context),
+        heatmapCard(data.sizes, query.get("heat") === "share", go, base.context, nameOf),
         lineCard({ ...base, title: `${quantileName} query size`, note: "By transport.", unit: "bytes", axis: sizeAxis, series: [line("UDP", 1, series[`udp_request_${quantile}`]), line("TCP", 2, series[`tcp_request_${quantile}`])] }),
         lineCard({ ...base, title: `${quantileName} response size`, note: "By transport.", unit: "bytes", axis: sizeAxis, series: [line("UDP", 1, series[`udp_response_${quantile}`]), line("TCP", 2, series[`tcp_response_${quantile}`])] }),
         distributionCard("Response sizes over the period", "Each transport’s responses, in 64-byte steps.", data, "response", 4, 12, base.context),

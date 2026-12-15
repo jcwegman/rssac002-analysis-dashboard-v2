@@ -644,8 +644,10 @@ function heatCells({ days, rows, steps, min, max }) {
 
 /**
  * Days across, size steps up, colour by message count on a log scale. Blank means none.
- * spec: { days, rows: [[value per step] | null per day], steps, stepBytes, openLower, min?, max, unit?, label }
+ * spec: { days, rows: [[value per step] | null per day], steps, stepBytes, openLower, min?, max, unit?, label, partial?, notes? }
  * `min` and `max` fix the ends of the colour scale, so several heatmaps can share one scale.
+ * `partial` says per day whether its row is a partial sum (see lineChart); such days get a bar
+ * above them, and `notes` has a line per day for the readout.
  */
 export function heatmap(spec) {
   const { days, rows, steps, stepBytes } = spec;
@@ -663,7 +665,8 @@ export function heatmap(spec) {
   };
 
   responsive(container, (width) => {
-    const margin = { top: 6, right: 8, bottom: 26, left: 48 };
+    const marked = spec.partial?.some(Boolean);
+    const margin = { top: marked ? 12 : 6, right: 8, bottom: 26, left: 48 };
     const height = margin.top + plotHeight + margin.bottom;
     const plotWidth = width - margin.left - margin.right;
 
@@ -679,6 +682,14 @@ export function heatmap(spec) {
     }
     axes.append(s("line", { class: "axis", x1: margin.left, x2: width - margin.right, y1: margin.top + plotHeight, y2: margin.top + plotHeight }));
     for (const tick of dayTicks(days, x)) axes.append(s("text", { class: "tick", x: x(tick.index), y: height - 8, "text-anchor": "middle" }, tick.label));
+    // A bar above every run of days with a partial sum.
+    for (let index = 0; marked && index < days.length; index += 1) {
+      if (!spec.partial[index]) continue;
+      let end = index;
+      while (spec.partial[end + 1]) end += 1;
+      axes.append(s("rect", { class: "partial-mark", x: margin.left + (index / days.length) * plotWidth, y: 3, width: ((end - index + 1) / days.length) * plotWidth, height: 5 }));
+      index = end;
+    }
 
     const frame = h("div", { class: "heat-frame" }, cells, axes);
     frame.style.height = `${height}px`;
@@ -688,7 +699,10 @@ export function heatmap(spec) {
       const step = Math.floor((1 - (event.clientY - box.top - margin.top) / plotHeight) * steps);
       if (day < 0 || day >= days.length || step < 0 || step >= steps) return hideTip();
       const row = rows[day];
-      showTip([h("div", { class: "tip-title" }, formatDayLong(days[day])), h("div", { class: "tip-row" }, h("b", {}, row ? formatValue(row[step], unit, true) : "No report"), h("span", {}, stepLabel(step)))], event.clientX, event.clientY);
+      const partial = Boolean(spec.partial?.[day]);
+      const lines = [h("div", { class: "tip-title" }, formatDayLong(days[day])), h("div", { class: "tip-row" }, h("b", {}, row ? formatValue(row[step], unit, true) : "No report"), h("span", {}, partial ? `${stepLabel(step)} (partial)` : stepLabel(step)))];
+      if (partial && spec.notes?.[day]) lines.push(h("div", { class: "tip-note" }, spec.notes[day]));
+      showTip(lines, event.clientX, event.clientY);
     });
     frame.addEventListener("pointerleave", hideTip);
     container.replaceChildren(frame);
@@ -697,9 +711,10 @@ export function heatmap(spec) {
 }
 
 /** The colour scale of a heatmap, from `min` to `max`. */
-export function heatLegend(min, max, unit = "count") {
+export function heatLegend(min, max, unit = "count", partialMark = "") {
   const what = unit === "share" ? "share of that day\u2019s messages" : "messages per day";
-  return h("div", { class: "heat-legend" }, h("span", {}, formatValue(min, unit)), h("i", { class: "heat-bar" }), h("span", {}, formatValue(max, unit)), h("span", { class: "muted" }, `${what}, logarithmic colour scale. Blank means none; grey means no report.`));
+  const partial = partialMark ? [h("i", { class: "heat-partial-key" }), h("span", { class: "muted" }, partialMark)] : [];
+  return h("div", { class: "heat-legend" }, h("span", {}, formatValue(min, unit)), h("i", { class: "heat-bar" }), h("span", {}, formatValue(max, unit)), h("span", { class: "muted" }, `${what}, logarithmic colour scale. Blank means none; grey means no report.`), partial);
 }
 
 // --- figure export -----------------------------------------------------------------
